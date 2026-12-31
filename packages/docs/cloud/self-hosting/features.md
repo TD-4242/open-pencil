@@ -32,9 +32,29 @@ client_id = "openpencil"
 
 The server sends the client secret by HTTP Basic, the OpenID Connect default. If the provider registered the client to take it in the request body, add `token_endpoint_auth_method = "client_secret_post"`.
 
-The provider must send each person's `email`, with `email_verified` set to `true`. The server makes no account under an address the provider has not verified, and links none to an existing account, since anyone could claim it. `[authentication.enrollment]` still decides who may use the server: with `mode = "approval"` an administrator reviews people who come through the provider too. Taking someone out of the provider stops new sign-ins through it, but does not end the sessions they have; suspend them in the console for that.
+The provider must send each person's `email`, with `email_verified` set to `true`. If yours says it in another claim, name that one in `email_verified_claim`: only it counts then, and `true` or `1` means verified. It cannot be `emailVerified`, `id`, or `image`, which the server fills in from other claims. The server makes no account under an address the provider has not verified, and links none to an existing account, since anyone could claim it. An existing account is also linked only if its own address is confirmed in OpenPencil. The claim is checked when an account is made or linked, not at every sign-in, so someone already linked still gets in without it.
+
+`[authentication.enrollment]` still decides who may use the server: with `mode = "approval"` an administrator reviews people who come through the provider too. Taking someone out of the provider stops new sign-ins through it, but does not end the sessions they have; suspend them in the console for that.
 
 Editors from before this provider was supported connect to the server but show no button for it.
+
+### Microsoft Entra
+
+Entra does not send `email_verified`. Its optional claim `xms_edov` says whether the owner of the email address's domain has been verified:
+
+```toml
+[authentication.providers.oidc]
+issuer = "https://login.microsoftonline.com/<tenant-id>/v2.0"
+name = "Acme"
+client_id = "<application-id>"
+email_verified_claim = "xms_edov"
+```
+
+1. Register an application for a single tenant, with `<public_url>/api/auth/callback/oidc` as a redirect URI of the type **Web**, and create a client secret for `OIDC_CLIENT_SECRET`.
+2. Under **Token configuration**, add the optional claims `email` and `xms_edov` to the ID token. If the list does not offer `xms_edov`, add it to `optionalClaims.idToken` in the application's manifest. Entra sends it only together with `email`.
+3. Give each person an email address in Entra, on a domain your tenant has verified.
+
+`issuer` must contain your tenant's ID; `common` and `organizations` do not work. `xms_edov` proves who owns the domain, not who reads the mailbox, so you trust your Entra administrators, and anyone they let change addresses, to keep them correct. A guest's address can count as verified too: Microsoft [documents](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference) this for Microsoft and Google accounts and for sign-in with a one-time passcode, and rules it out for Facebook and SAML/WS-Fed accounts.
 
 ## Embedding in Other Sites
 

@@ -12,6 +12,7 @@ type Profile = {
   name?: unknown
   preferred_username?: unknown
   email?: unknown
+  [claim: string]: unknown
 }
 
 /** What to call the person: not every provider sends `name`, which an account needs. */
@@ -20,11 +21,16 @@ function profileName(profile: Profile): string {
   return names.find((name): name is string => typeof name === 'string' && name.trim() !== '') ?? ''
 }
 
+/** What a claim the deployment names may say for "verified": Entra's `xms_edov` also comes as "1". */
+const NAMED_CLAIM_VERIFIED = new Set<unknown>([true, 'true', 1, '1'])
+
 /**
- * Whether the provider verified the address, by the standard claim alone. Better Auth lets a claim
- * named `emailVerified` override it, which a provider may fill from what people write themselves.
+ * Whether the provider verified the address, by one claim alone: the one the deployment names, or
+ * else the standard one. Better Auth lets a claim named `emailVerified` override the standard one,
+ * which a provider may fill from what people write themselves.
  */
-function emailVerified(profile: Profile): boolean {
+function emailVerified(profile: Profile, namedClaim: string | undefined): boolean {
+  if (namedClaim) return NAMED_CLAIM_VERIFIED.has(profile[namedClaim])
   return profile.email_verified === true || profile.email_verified === 'true'
 }
 
@@ -41,7 +47,7 @@ function providerConfig(config: CloudServerConfig): GenericOAuthConfig | null {
     scopes: SCOPES,
     mapProfileToUser: (profile) => ({
       name: profileName(profile),
-      emailVerified: emailVerified(profile)
+      emailVerified: emailVerified(profile, config.oidcEmailVerifiedClaim)
     })
   }
 }

@@ -109,6 +109,39 @@ describe('Cloud server configuration', () => {
     expect(withIssuer('http://127.0.0.1:8080').oidcIssuer).toBe('http://127.0.0.1:8080')
   })
 
+  test('takes the name of a verified email claim only with the OpenID Connect provider', () => {
+    const provider = {
+      oidcIssuer: 'https://id.example.com',
+      oidcClientId: 'openpencil',
+      oidcClientSecret: 'oidc-secret'
+    }
+    const withClaim = (oidcEmailVerifiedClaim: string, config: object = provider) =>
+      parseCloudServerConfig({ ...baseConfig, ...config, oidcEmailVerifiedClaim })
+        .oidcEmailVerifiedClaim
+    expect(withClaim(' xms_edov ')).toBe('xms_edov')
+    expect(withClaim('c'.repeat(128))).toHaveLength(128)
+    expect(() => withClaim(' ')).toThrow()
+    expect(() => withClaim('c'.repeat(129))).toThrow()
+    expect(() => withClaim('xms_edov', {})).toThrow(CloudConfigError)
+  })
+
+  test('refuses a verified email claim under a name the server fills in from another', () => {
+    const withClaim = (oidcEmailVerifiedClaim: string) =>
+      parseCloudServerConfig({
+        ...baseConfig,
+        oidcIssuer: 'https://id.example.com',
+        oidcClientId: 'openpencil',
+        oidcClientSecret: 'oidc-secret',
+        oidcEmailVerifiedClaim
+      }).oidcEmailVerifiedClaim
+    for (const name of ['emailVerified', 'id', 'image', ' emailVerified ']) {
+      expect(() => withClaim(name)).toThrow('fills in from other claims')
+    }
+    for (const name of ['email_verified', 'emailverified', 'uid']) {
+      expect(withClaim(name)).toBe(name)
+    }
+  })
+
   test('requires transport-specific transactional email configuration', () => {
     expect(() =>
       parseCloudServerConfig({

@@ -140,6 +140,10 @@ const rawCloudServerConfigSchema = v.object({
   /** How the provider takes the client secret; `client_secret_basic`, OpenID's default, if unset. */
   oidcTokenEndpointAuthMethod: v.optional(oidcTokenEndpointAuthMethodSchema),
   oidcName: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))),
+  /** The claim that says the provider verified the address; `email_verified` if unset. */
+  oidcEmailVerifiedClaim: v.optional(
+    v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))
+  ),
   appleAppBundleIdentifier: optionalTextSchema,
   s3Endpoint: httpURLSchema,
   s3Region: v.pipe(v.string(), v.trim(), v.minLength(1)),
@@ -320,6 +324,15 @@ function validateAuthenticationConfig(config: CloudServerConfig): void {
 
 function validateOIDCConfig(config: CloudServerConfig): void {
   requireTogether(config, 'OpenID Connect', ['oidcIssuer', 'oidcClientId', 'oidcClientSecret'])
+  if (config.oidcEmailVerifiedClaim && !config.oidcIssuer) {
+    throw new CloudConfigError('A verified email claim requires the OpenID Connect provider')
+  }
+  // Better Auth fills these in from other claims, which would then decide instead of the named one.
+  if (['emailVerified', 'id', 'image'].includes(config.oidcEmailVerifiedClaim ?? '')) {
+    throw new CloudConfigError(
+      'The verified email claim cannot be emailVerified, id, or image, which the server fills in from other claims'
+    )
+  }
   // The server sends the provider its client secret, and trusts the keys it finds there.
   if (config.oidcIssuer && !sendsTokenSafely(config.oidcIssuer)) {
     throw new CloudConfigError(

@@ -16,6 +16,9 @@ const CLIENT_ID = 'openpencil-client'
 const CLIENT_SECRET = 'openpencil-secret'
 const BASIC = `Basic ${encode(`${CLIENT_ID}:${CLIENT_SECRET}`)}`
 const PERSON = { sub: 'person-1', email: 'person@example.com', email_verified: true }
+/** Someone as Microsoft Entra describes them, which never sends `email_verified`. */
+const ENTRA_PERSON = { sub: 'person-1', email: 'person@example.com', name: 'Person' }
+const PASSWORD = 'the original long password'
 const signInSchema = v.object({ url: v.pipe(v.string(), v.url()) })
 
 /** An OpenID Connect provider that signs in whoever `claims` says, without asking. */
@@ -24,6 +27,9 @@ async function startProvider() {
   const stranger = await generateKeyPair('RS256')
   const state = {
     claims: { ...PERSON, name: 'Person' } as JWTPayload,
+    /** What the user info endpoint says, which the server asks when the ID token has no `email`. */
+    userInfo: {} as JWTPayload,
+    userInfoRequests: 0,
     nonce: '',
     discoveries: 0,
     available: true,
@@ -43,6 +49,7 @@ async function startProvider() {
           issuer,
           authorization_endpoint: `${issuer}/authorize`,
           token_endpoint: `${issuer}/token`,
+          userinfo_endpoint: `${issuer}/userinfo`,
           jwks_uri: `${issuer}/jwks`,
           id_token_signing_alg_values_supported: ['RS256']
         })
@@ -51,6 +58,11 @@ async function startProvider() {
         Response.json({
           keys: [{ ...(await exportJWK(signing.publicKey)), kid: 'key', alg: 'RS256' }]
         }),
+      '/userinfo': (request) => {
+        state.userInfoRequests += 1
+        const authorized = request.headers.get('authorization') === 'Bearer access-token'
+        return authorized ? Response.json(state.userInfo) : new Response(null, { status: 401 })
+      },
       '/token': async (request) => {
         const sent = {
           header: request.headers.get('authorization') === BASIC,
@@ -127,12 +139,15 @@ async function createFixture(config: Partial<CloudServerConfig> = {}) {
       .where('account.providerId', '=', 'oidc')
       .execute()
 
+  const users = () => fixture.database.selectFrom('user').select(['id', 'emailVerified']).execute()
+
   return {
     ...fixture,
     provider,
     start,
     signIn,
     accounts,
+    users,
     async close() {
       await fixture.close()
       await provider.stop()
@@ -265,6 +280,124 @@ describe('sign-in through the deployment’s OpenID Connect provider', () => {
       expect((await fixture.signIn()).error).toBeNull()
       expect((await fixture.signIn()).error).toBeNull()
       expect(state.discoveries).toBe(2)
+    } finally {
+      await fixture.close()
+    }
+  })
+})
+
+describe('sign-in where the deployment names the claim for a verified address', () => {
+  const config = { oidcEmailVerifiedClaim: 'xms_edov' }
+
+  test.each([[true], ['true'], [1], ['1']])(
+    'makes an account when the claim is %p',
+    async (xms_edov) => {
+      const fixture = await createFixture(config)
+      try {
+        fixture.provider.state.claims = { ...ENTRA_PERSON, xms_edov }
+        expect((await fixture.signIn()).error).toBeNull()
+        expect(await fixture.accounts()).toMatchObject([
+          { email: ENTRA_PERSON.email, accountId: ENTRA_PERSON.sub }
+        ])
+      } finally {
+        await fixture.close()
+      }
+    }
+  )
+
+  test.each([
+    ['is missing', {}],
+    ['is false', { xms_edov: false }],
+    ['is "0"', { xms_edov: '0' }],
+    ['is a list', { xms_edov: ['1'] }],
+    ['is an object', { xms_edov: { verified: true } }],
+    ['is missing beside email_verified', { email_verified: true }],
+    ['is false beside email_verified', { email_verified: true, xms_edov: false }]
+  ])('neither makes nor links an account when the claim %s', async (_, claims) => {
+    const fixture = await createFixture(config)
+    try {
+      fixture.provider.state.claims = { ...ENTRA_PERSON, ...claims }
+      expect((await fixture.signIn()).error).toBe('email_not_verified')
+      expect(await fixture.users()).toEqual([])
+
+      await createVerifiedCredentialAccount(fixture, {
+        email: ENTRA_PERSON.email,
+        name: 'Person',
+        password: PASSWORD,
+        approved: true
+      })
+      expect((await fixture.signIn()).error).toBe('account_not_linked')
+      expect(await fixture.accounts()).toEqual([])
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  test('links to the account with the address, which then needs the claim no more', async () => {
+    const fixture = await createFixture(config)
+    try {
+      const { userId } = await createVerifiedCredentialAccount(fixture, {
+        email: ENTRA_PERSON.email,
+        name: 'Person',
+        password: PASSWORD,
+        approved: true
+      })
+      fixture.provider.state.claims = { ...ENTRA_PERSON, xms_edov: '1' }
+      expect((await fixture.signIn()).error).toBeNull()
+      expect(await fixture.accounts()).toMatchObject([{ id: userId }])
+      expect(await fixture.users()).toEqual([{ id: userId, emailVerified: true }])
+
+      fixture.provider.state.claims = ENTRA_PERSON
+      expect((await fixture.signIn()).error).toBeNull()
+      expect(await fixture.users()).toHaveLength(1)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  test('links to no account whose own address is unconfirmed', async () => {
+    const fixture = await createFixture(config)
+    try {
+      await fixture.app.fetch(
+        accountAuthenticationRequest('/api/auth/sign-up/email', {
+          name: 'Someone else',
+          email: ENTRA_PERSON.email,
+          password: PASSWORD
+        })
+      )
+      expect(await fixture.users()).toMatchObject([{ emailVerified: false }])
+      fixture.provider.state.claims = { ...ENTRA_PERSON, xms_edov: true }
+      expect((await fixture.signIn()).error).toBe('account_not_linked')
+      expect(await fixture.accounts()).toEqual([])
+      expect(await fixture.users()).toMatchObject([{ emailVerified: false }])
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  test('holds the user info endpoint to the claim when the ID token has no address', async () => {
+    const fixture = await createFixture(config)
+    try {
+      const { state } = fixture.provider
+      state.claims = { sub: ENTRA_PERSON.sub, xms_edov: true }
+      state.userInfo = ENTRA_PERSON
+      expect((await fixture.signIn()).error).toBe('email_not_verified')
+      expect(state.userInfoRequests).toBe(1)
+      expect(await fixture.accounts()).toEqual([])
+
+      state.userInfo = { ...ENTRA_PERSON, xms_edov: true }
+      expect((await fixture.signIn()).error).toBeNull()
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  test('counts no other claim where the deployment names none', async () => {
+    const fixture = await createFixture()
+    try {
+      fixture.provider.state.claims = { ...ENTRA_PERSON, xms_edov: true }
+      expect((await fixture.signIn()).error).toBe('email_not_verified')
+      expect(await fixture.accounts()).toEqual([])
     } finally {
       await fixture.close()
     }

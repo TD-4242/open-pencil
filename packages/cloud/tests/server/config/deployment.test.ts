@@ -159,6 +159,15 @@ describe('Cloud TOML deployment configuration', () => {
     expect(() => parseCloudDeploymentTOML(source, environment)).toThrow()
   })
 
+  test('reads the claim that says an address is verified, from the provider’s table', () => {
+    const source = `${minimalSource}\n[authentication.providers.oidc]\nclient_id = "openpencil"\n`
+    const env = { ...environment, OIDC_CLIENT_SECRET: 'oidc-secret' }
+    const read = (s: string) => parseCloudDeploymentTOML(source + s, env).oidcEmailVerifiedClaim
+    expect(read('issuer = "https://id.test"\nemail_verified_claim = "xms_edov"')).toBe('xms_edov')
+    expect(() => read('issuer = "https://id.test"\nemail_verified_claim = ""')).toThrow('length')
+    expect(() => read('email_verified_claim = "xms_edov"')).toThrow('issuer')
+  })
+
   test('uses conventional secret references without TOML boilerplate', () => {
     expect(parseCloudDeploymentTOML(minimalSource, environment)).toMatchObject({
       deployment: 'self-hosted',

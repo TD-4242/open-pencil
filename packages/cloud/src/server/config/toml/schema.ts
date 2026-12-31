@@ -68,7 +68,8 @@ const providerSchema = v.strictObject({
       name: v.optional(textSchema),
       client_id: configurableTextSchema,
       client_secret: defaultReference(DEFAULT_SECRET_NAMES.oidcClientSecret),
-      token_endpoint_auth_method: v.optional(oidcTokenEndpointAuthMethodSchema)
+      token_endpoint_auth_method: v.optional(oidcTokenEndpointAuthMethodSchema),
+      email_verified_claim: v.optional(textSchema)
     })
   )
 })

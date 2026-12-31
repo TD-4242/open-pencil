@@ -105,6 +105,8 @@ addresses = []
 # client_id = "openpencil"
 # For a client registered to send its secret in the request body, not by HTTP Basic:
 # token_endpoint_auth_method = "client_secret_post"
+# For Microsoft Entra, which sends this optional claim instead of email_verified:
+# email_verified_claim = "xms_edov"
 
 [object_storage]
 endpoint = "http://localhost:8333"
